@@ -6,6 +6,10 @@ on:
       ref:
         description: Branche ou commit de MeowDisk
         default: main
+      fenetre:
+        description: Seulement la fenêtre et l'antivirus
+        type: boolean
+        default: false
 permissions: {}
 jobs:
   windows:
@@ -30,10 +34,11 @@ jobs:
           New-Item HKCU:\Network\Z -Force | Out-Null
           New-ItemProperty HKCU:\Network\Z RemotePath -Value \\127.0.0.1\films | Out-Null
           net view \\localhost
-      - run: cargo test --release --locked -p meowdisk
-      - if: always()
+      - if: ${{ !inputs.fenetre }}
+        run: cargo test --release --locked -p meowdisk
+      - if: ${{ always() && !inputs.fenetre }}
         run: cargo test --release --locked -p meowdisk real_shares -- --ignored --nocapture
-      - if: always()
+      - if: ${{ always() && !inputs.fenetre }}
         timeout-minutes: 5
         run: cargo test --release --locked -p meowdisk installs_for_real -- --ignored --nocapture
       - if: always()
@@ -55,6 +60,7 @@ jobs:
             [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
             [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
             [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool p);
+            [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint f);
             [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
             [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
             [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
@@ -80,6 +86,8 @@ jobs:
           }
           function Check($ok, $what) { if ($ok) { Write-Host "OK $what" } else { Write-Host "::error::$what"; $script:bad = $true } }
           [void][W]::SetForegroundWindow($h); [void][W]::MoveWindow($h, 20, 20, 920, 600, $true)
+          # Toujours devant : la console de la machine recouvre sinon la fenêtre revenue de la barre des tâches.
+          [void][W]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 3)
           $a = Say 'départ'; Shot 'depart'
           # Entre le dernier onglet et la version, il reste toujours de quoi saisir.
           Drag ($a.Rt - 235) ($a.T + 24) 40 30; $b = Say 'déplacée'
