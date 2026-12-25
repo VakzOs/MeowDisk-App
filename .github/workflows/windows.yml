@@ -38,6 +38,70 @@ jobs:
         run: cargo test --release --locked -p meowdisk installs_for_real -- --ignored --nocapture
       - if: always()
         run: cargo build --release --locked -p meowdisk
+      # La barre du haut est dessinée par l'app : déplacer, redimensionner, agrandir et fermer sont à essayer pour de vrai.
+      - name: Fenêtre
+        if: always()
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public static class W {
+            public struct R { public int L, T, Rt, B; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool p);
+            [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+            [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+          }
+          '@
+          New-Item -ItemType Directory C:\vues -Force | Out-Null
+          $p = Start-Process target\release\meowdisk.exe -PassThru
+          Start-Sleep 12; $p.Refresh(); $h = $p.MainWindowHandle
+          $sw = [W]::GetSystemMetrics(0); $sh = [W]::GetSystemMetrics(1); Write-Host "écran $sw x $sh"
+          function Rect { $r = New-Object W+R; [void][W]::GetWindowRect($h, [ref]$r); $r }
+          function Say($what) { Start-Sleep 1; $r = Rect; Write-Host "$what : $($r.L),$($r.T) $($r.Rt - $r.L) x $($r.B - $r.T)"; $r }
+          function Shot($name) {
+            $b = New-Object Drawing.Bitmap $sw, $sh; $g = [Drawing.Graphics]::FromImage($b)
+            $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("C:\vues\$name.png")
+          }
+          function Go($x, $y) { [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 200 }
+          function Down { [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero) }
+          function Up { [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+          function Drag($x, $y, $dx, $dy) {
+            Go $x $y; Down; Start-Sleep -Milliseconds 200
+            foreach ($i in 1..10) { Go ($x + $dx * $i / 10) ($y + $dy * $i / 10) }
+            Up; Start-Sleep -Milliseconds 500
+          }
+          function Check($ok, $what) { if ($ok) { Write-Host "OK $what" } else { Write-Host "::error::$what"; $script:bad = $true } }
+          [void][W]::SetForegroundWindow($h); [void][W]::MoveWindow($h, 20, 20, 920, 600, $true)
+          $a = Say 'départ'; Shot 'depart'
+          Drag ($a.L + 300) ($a.T + 16) 40 30; $b = Say 'déplacée'
+          Check ($b.L -gt $a.L -and $b.T -gt $a.T) 'la barre déplace la fenêtre'
+          Drag ($b.Rt - 2) ($b.T + 300) 40 0; $c = Say 'élargie'
+          Check (($c.Rt - $c.L) -gt ($b.Rt - $b.L)) 'le bord droit élargit la fenêtre'
+          Go ($c.L + 300) ($c.T + 16); Down; Up; Start-Sleep -Milliseconds 80; Down; Up; $d = Say 'double clic'; Shot 'agrandie'
+          Check (($d.Rt - $d.L) -ge $sw) 'le double clic agrandit'
+          Go ($sw - 69) 16; Down; Up; $e = Say 'rétablie'; Shot 'retablie'
+          Check (($e.Rt - $e.L) -eq ($c.Rt - $c.L)) 'le bouton du milieu rétablit'
+          Go ($e.Rt - 115) ($e.T + 16); Down; Up; Start-Sleep 1
+          Check ([W]::IsIconic($h)) 'le trait réduit'
+          [void][W]::ShowWindow($h, 9); Start-Sleep 1; $f = Say 'revenue'
+          Go ($f.Rt - 23) ($f.T + 16); Shot 'croix'; Down; Up
+          Check ($p.WaitForExit(5000)) 'la croix ferme'
+          if (-not $p.HasExited) { $p.Kill() }
+          if ($bad) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vues
+          path: C:\vues
+          retention-days: 3
       - name: Defender
         if: always()
         shell: powershell
