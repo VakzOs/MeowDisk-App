@@ -1,0 +1,74 @@
+# À lancer à la main : ce que seul un vrai Windows peut dire (essais, partage réseau, antivirus).
+name: Essais Windows
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branche ou commit de MeowDisk
+        default: main
+permissions: {}
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: VakzOs/MeowDisk
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+      - name: Partage réseau
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory C:\films\2026 | Out-Null
+          [IO.File]::WriteAllBytes("C:\films\2026\$([char]0xe9)t$([char]0xe9).mkv", (New-Object byte[] 5000))
+          New-SmbShare -Name films -Path C:\films -FullAccess $env:USERNAME | Out-Null
+          net use N: \\localhost\films
+          New-Item HKCU:\Network\Z -Force | Out-Null
+          New-ItemProperty HKCU:\Network\Z RemotePath -Value \\127.0.0.1\films | Out-Null
+          net view \\localhost
+      - run: cargo test --release --locked -p meowdisk
+      - if: always()
+        run: cargo test --release --locked -p meowdisk real_shares -- --ignored --nocapture
+      - if: always()
+        timeout-minutes: 5
+        run: cargo test --release --locked -p meowdisk installs_for_real -- --ignored --nocapture
+      - if: always()
+        run: cargo build --release --locked -p meowdisk
+      - name: Defender
+        if: always()
+        shell: powershell
+        run: |
+          Set-MpPreference -SubmitSamplesConsent NeverSend -MAPSReporting Advanced -CloudBlockLevel High
+          (Get-MpPreference).ExclusionPath | ForEach-Object { if ($_) { Remove-MpPreference -ExclusionPath $_ } }
+          $mp = (Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
+          if (-not $mp) { $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" }
+          & $mp -SignatureUpdate | Select-Object -Last 1
+          New-Item -ItemType Directory C:\essai | Out-Null
+          Copy-Item target\release\meowdisk.exe C:\essai\MeowDisk.exe
+          & $mp -Scan -ScanType 3 -File C:\essai\MeowDisk.exe -DisableRemediation
+          exit $LASTEXITCODE
+      # Comme sur un vrai PC : protection en direct, fichier marqué « vient d'Internet », puis lancé.
+      - name: Defender en direct
+        if: always()
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $false -DisableIOAVProtection $false -DisableBehaviorMonitoring $false
+          Start-Sleep 10
+          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled, BehaviorMonitorEnabled | Out-String | Write-Host
+          New-Item -ItemType Directory C:\direct | Out-Null
+          foreach ($name in 'MeowDisk.exe') {
+            Copy-Item C:\essai\$name C:\direct\$name
+            Set-Content C:\direct\$name -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+            Write-Host "copie de $name : $(Test-Path C:\direct\$name)"
+            Unblock-File C:\direct\$name
+            $p = Start-Process C:\direct\$name -PassThru
+            Start-Sleep 25
+            Write-Host "$name lancé, arrêté tout seul : $($p.HasExited), encore là : $(Test-Path C:\direct\$name)"
+            if ($p -and -not $p.HasExited) { $p.Kill() }
+          }
+          Get-MpThreat | Format-List ThreatName, Resources | Out-String | Write-Host
