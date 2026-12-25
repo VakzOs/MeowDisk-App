@@ -81,11 +81,12 @@ jobs:
           function Check($ok, $what) { if ($ok) { Write-Host "OK $what" } else { Write-Host "::error::$what"; $script:bad = $true } }
           [void][W]::SetForegroundWindow($h); [void][W]::MoveWindow($h, 20, 20, 920, 600, $true)
           $a = Say 'départ'; Shot 'depart'
-          Drag ($a.L + 300) ($a.T + 16) 40 30; $b = Say 'déplacée'
+          # Entre le dernier onglet et la version, il reste toujours de quoi saisir.
+          Drag ($a.Rt - 235) ($a.T + 24) 40 30; $b = Say 'déplacée'
           Check ($b.L -gt $a.L -and $b.T -gt $a.T) 'la barre déplace la fenêtre'
           Drag ($b.Rt - 2) ($b.T + 300) 40 0; $c = Say 'élargie'
           Check (($c.Rt - $c.L) -gt ($b.Rt - $b.L)) 'le bord droit élargit la fenêtre'
-          Go ($c.L + 300) ($c.T + 16); Down; Up; Start-Sleep -Milliseconds 80; Down; Up; $d = Say 'double clic'; Shot 'agrandie'
+          Go ($c.Rt - 235) ($c.T + 24); Down; Up; Start-Sleep -Milliseconds 80; Down; Up; $d = Say 'double clic'; Shot 'agrandie'
           Check (($d.Rt - $d.L) -ge $sw) 'le double clic agrandit'
           Go ($sw - 69) 16; Down; Up; $e = Say 'rétablie'; Shot 'retablie'
           Check (($e.Rt - $e.L) -eq ($c.Rt - $c.L)) 'le bouton du milieu rétablit'
