@@ -1,0 +1,68 @@
+# Compile MeowDisk à partir du dépôt privé VakzOs/MeowDisk et publie l'exe ici, pour le télécharger,
+# et dans les Releases de MeowDisk, où le site le prend pour les mises à jour.
+# Ce dépôt est public pour que la compilation soit gratuite ; il ne contient pas de code.
+# Secret SOURCE_TOKEN : jeton limité à VakzOs/MeowDisk, « Contents : Read and write ».
+# Même numéro qu'une version déjà publiée : rien ne se passe.
+name: Publier
+
+on:
+  workflow_dispatch:
+  # Filet de sécurité si personne ne le lance après une fusion.
+  schedule:
+    - cron: "17 * * * *"
+
+permissions: {}
+
+concurrency: publier
+
+env:
+  SOURCE: VakzOs/MeowDisk
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - id: version
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+        run: |
+          sha=$(gh api "repos/$SOURCE/commits/main" --jq .sha)
+          tag="v$(gh api "repos/$SOURCE/contents/Cargo.toml?ref=$sha" -H 'Accept: application/vnd.github.raw' | grep -m1 '^version' | cut -d'"' -f2)"
+          [ "$tag" != v ]
+          tags=$(gh api "repos/$SOURCE/releases" --paginate --jq '.[] | select(.draft | not) | .tag_name')
+          { echo "tag=$tag"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+          if grep -qxF "$tag" <<< "$tags"; then echo "$tag est déjà publiée"; else echo "new=yes" >> "$GITHUB_OUTPUT"; fi
+
+  publier:
+    needs: version
+    if: needs.version.outputs.new
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ env.SOURCE }}
+          ref: ${{ needs.version.outputs.sha }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+      # Le site reconnaît l'app au commit de MeowDisk, embarqué à la compilation, pas à celui de ce dépôt.
+      # `crt-static` : pas besoin d'installer les bibliothèques Visual C++ pour lancer l'exe.
+      - run: GITHUB_SHA=${{ needs.version.outputs.sha }} RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked -p meowdisk
+      - env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          mv target/release/meowdisk.exe MeowDisk.exe
+          7z a MeowDisk.zip MeowDisk.exe
+          # D'abord ici : si ça casse avant MeowDisk, le prochain passage recommence.
+          GH_TOKEN=${{ github.token }} gh release delete "$TAG" -R "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
+          GH_TOKEN=${{ github.token }} gh release create "$TAG" MeowDisk.exe MeowDisk.zip -R "$GITHUB_REPOSITORY" --title "MeowDisk $TAG" --notes "SHA-256 de MeowDisk.exe : $(sha256sum MeowDisk.exe | cut -d' ' -f1)"
+          gh release create "$TAG" MeowDisk.exe MeowDisk.zip -R "$SOURCE" --target ${{ needs.version.outputs.sha }} --title "MeowDisk $TAG" --generate-notes
