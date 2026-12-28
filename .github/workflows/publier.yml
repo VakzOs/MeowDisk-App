@@ -2,6 +2,8 @@
 # et dans les Releases de MeowDisk, où le site le prend pour les mises à jour.
 # Ce dépôt est public pour que la compilation soit gratuite ; il ne contient pas de code.
 # Secret SOURCE_TOKEN : jeton limité à VakzOs/MeowDisk, « Contents : Read and write ».
+# Secret CLE_SIGNATURE : clé privée de MeowSofts, qui signe l'exe. L'app refuse une mise à jour sans signature. La clé ne
+# passe jamais dans la tâche qui compile.
 # Même numéro qu'une version déjà publiée : rien ne se passe.
 name: Publier
 
@@ -36,8 +38,18 @@ jobs:
           tags=$(gh api "repos/$SOURCE/releases" --paginate --jq '.[] | select(.draft | not) | .tag_name')
           { echo "tag=$tag"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
           if grep -qxF "$tag" <<< "$tags"; then echo "$tag est déjà publiée"; else echo "new=yes" >> "$GITHUB_OUTPUT"; fi
+      # Une version signée avec une autre clé serait refusée par toutes les apps : contrôlé avant de compiler.
+      - name: Contrôle la clé de signature
+        if: steps.version.outputs.new
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          CLE_SIGNATURE: ${{ secrets.CLE_SIGNATURE }}
+        run: |
+          gh api "repos/$SOURCE/contents/cle-maj.der" -H 'Accept: application/vnd.github.raw' > attendue.der
+          printf '%s\n' "$CLE_SIGNATURE" | openssl pkey -pubout -outform DER > trouvee.der 2>/dev/null || true
+          cmp -s attendue.der trouvee.der || { echo "::error::Le secret CLE_SIGNATURE est absent ou n'est pas la clé privée de cle-maj.der."; exit 1; }
 
-  publier:
+  compiler:
     needs: version
     if: needs.version.outputs.new
     runs-on: windows-latest
@@ -56,13 +68,36 @@ jobs:
       # Le site reconnaît l'app au commit de MeowDisk, embarqué à la compilation, pas à celui de ce dépôt.
       # `crt-static` : pas besoin d'installer les bibliothèques Visual C++ pour lancer l'exe.
       - run: GITHUB_SHA=${{ needs.version.outputs.sha }} RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked -p meowdisk
+      # En brouillon, invisible : la tâche suivante le signe avant de le publier.
       - env:
-          GH_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           mv target/release/meowdisk.exe MeowDisk.exe
           7z a MeowDisk.zip MeowDisk.exe
-          # D'abord ici : si ça casse avant MeowDisk, le prochain passage recommence.
-          GH_TOKEN=${{ github.token }} gh release delete "$TAG" -R "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
-          GH_TOKEN=${{ github.token }} gh release create "$TAG" MeowDisk.exe MeowDisk.zip -R "$GITHUB_REPOSITORY" --title "MeowDisk $TAG" --notes "SHA-256 de MeowDisk.exe : $(sha256sum MeowDisk.exe | cut -d' ' -f1)"
-          gh release create "$TAG" MeowDisk.exe MeowDisk.zip -R "$SOURCE" --target ${{ needs.version.outputs.sha }} --title "MeowDisk $TAG" --generate-notes
+          gh release delete "$TAG" -R "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
+          gh release create "$TAG" MeowDisk.exe MeowDisk.zip -R "$GITHUB_REPOSITORY" --draft --title "MeowDisk $TAG" --notes "SHA-256 de MeowDisk.exe : $(sha256sum MeowDisk.exe | cut -d' ' -f1)"
+
+  publier:
+    needs: [version, compiler]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - name: Signe l'exe
+        env:
+          CLE_SIGNATURE: ${{ secrets.CLE_SIGNATURE }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY"
+          exe=MeowDisk.exe
+          printf '%s\n' "$CLE_SIGNATURE" > cle.pem
+          printf 'MeowDisk %s %s' "${TAG#v}" "$(sha256sum "$exe" | cut -d' ' -f1)" > message
+          openssl pkeyutl -sign -rawin -inkey cle.pem -in message -out "$exe.sig"
+          gh release upload "$TAG" "$exe.sig" -R "$GITHUB_REPOSITORY" --clobber
+      # D'abord ici : si ça casse avant MeowDisk, le prochain passage recommence.
+      - run: |
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest
+          GH_TOKEN=${{ secrets.SOURCE_TOKEN }} gh release create "$TAG" MeowDisk.exe MeowDisk.zip -R "$SOURCE" --target ${{ needs.version.outputs.sha }} --title "MeowDisk $TAG" --generate-notes
